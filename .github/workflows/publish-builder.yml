@@ -1,0 +1,43 @@
+# GitHub Actions workflow for the PUBLIC repository Codecta/workshop-builder (copy it there as
+# .github/workflows/publish-builder.yml; deploy/builder/README.md has the steps). It is kept here, not in this
+# repository's .github, because this repository is private: Actions minutes are free only on a public repository.
+#
+# On a tag like gcc15-1 it builds the image, refuses it if anything of Workshop is inside, and pushes
+# ghcr.io/codecta/workshop-builder:<tag>. It never sees Workshop's source.
+name: publish-builder
+on:
+  push:
+    tags: ['gcc15-*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Image tag to publish, e.g. gcc15-1'
+        required: true
+permissions:
+  contents: read
+  packages: write
+jobs:
+  publish:
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+      # The image lives under the account that owns this repository (ghcr.io/<owner>/workshop-builder), so the same
+      # file works in a personal test repository and in Codecta/workshop-builder. GHCR names must be lower case.
+      - name: Image name
+        run: echo "IMAGE=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/workshop-builder" >> "$GITHUB_ENV"
+      - name: Build
+        run: docker build -f Dockerfile.builder -t "$IMAGE:$TAG" .
+      - name: Refuse anything of Workshop inside the image
+        run: docker run --rm "$IMAGE:$TAG" /usr/local/bin/check-builder-clean
+      - name: Compiler answers
+        run: docker run --rm "$IMAGE:$TAG" sh -c 'g++-15 --version && cmake --version && test -f /opt/deps/include/jwt-cpp/jwt.h'
+      - name: Log in to GHCR
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Push
+        run: |
+          docker push "$IMAGE:$TAG"
+          docker inspect --format '{{index .RepoDigests 0}}' "$IMAGE:$TAG" | tee digest.txt
+      - name: Record the digest
+        run: echo "Pin this in install.json as builder_image -> $(cat digest.txt)" >> "$GITHUB_STEP_SUMMARY"
